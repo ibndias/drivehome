@@ -66,6 +66,7 @@ final class RowView extends View {
     void bind(Sheet.Row r) {
         row = r;
         textPaint.setColor(r.color);
+        notePaint.setColor(r.noteColor);
         noteWidth = r.note == null ? 0f : notePaint.measureText(r.note);
         setContentDescription(r.note == null ? r.label : r.label + ", " + r.note);
         fit();

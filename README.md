@@ -8,12 +8,18 @@ The home screen is a "cockpit": what the driver glances at is the hero, apps are
 
 - Speed gauge (GPS): large numeral inside a 0–160 km/h arc, redrawn only when the value changes.
 - Clock + date, and a now-playing card with large prev / play-pause / next (tap the card = open the player).
+- Prayer times under the clock, computed **offline** from the GPS position (no internet, no data
+  files; the last position is saved, so they work at once after a restart and without signal).
+  The next prayer is highlighted with the time left; tap for the whole day (Imsak and sunrise
+  too), the calculation method (automatic by region: Kemenag in Indonesia, Umm al-Qura in Arabia,
+  ISNA in North America, MWL elsewhere…) and the Asr rule. Kemenag times include its official
+  margin (+2 min, Dhuhr +3) and match its published Jakarta schedule to the minute.
 - Dock of 8 pinned apps + **All apps** drawer.
   - Long-press an app in the drawer → **Pin to home screen** (pick the slot to replace) / App info.
   - Long-press a dock app → choose another app for the slot (an app already on home swaps places),
     or **Remove from home** (the slot goes back to its default).
 - Long-press the gauge or the clock → original launcher / choose home app / Android settings /
-  check for updates / move the gauge to the other side (left- or right-hand drive).
+  check for updates / move the gauge to the other side (left- or right-hand drive) / hide prayer times.
 
 ## Work anywhere, go to the car only to deploy
 
@@ -25,6 +31,7 @@ The home screen is a "cockpit": what the driver glances at is the hero, apps are
 | Install on the head unit | **yes** | enable ADB over Wi-Fi ([docs/HEADUNIT.md](docs/HEADUNIT.md#enable-adb-over-wi-fi-needed-for-every-deploy--resets-on-reboot)), then `.\deploy.ps1 -Scan -Build` |
 | Screenshot the head unit | yes | `.\tools\screenshot.ps1` (fixes the unit's sideways screencap) |
 | Put the original launcher back | yes | `.\deploy.ps1 -Revert` |
+| Check prayer-time accuracy | no | `.\tools\prayercheck.ps1` (desktop JVM, against published schedules) |
 
 Run scripts from this folder in PowerShell. If scripts are blocked:
 `powershell -ExecutionPolicy Bypass -File .\deploy.ps1 -Scan -Build`.

@@ -12,23 +12,27 @@ import android.view.ViewGroup;
  * Landscape (the head unit, 1280x604):
  * <pre>
  *   +-----------+  time / date                    [update chip]
- *   |   speed   |  +------------------------------------------+
- *   |   gauge   |  | now playing + transport                  |
+ *   |   speed   |  Subuh   Dzuhur  [Ashar 1h 5m]  Maghrib  Isya
+ *   |   gauge   |  +------------------------------------------+
+ *   |           |  | now playing + transport                  |
  *   +-----------+  +------------------------------------------+
  *   [ dock: pinned apps ...................... ]   [ All apps ]
  * </pre>
- * The gauge can be moved to the right edge (driver on the right); the dock stays as it is.
- * Portrait is only a fallback: clock, gauge, media, a 4x2 dock and the All-apps bar stacked.
+ * The gauge can be moved to the right edge (driver on the right); the dock stays as it is. With the
+ * prayer strip hidden (GONE) the media card takes its space.
+ * Portrait is only a fallback: clock, prayers, gauge, media, a 4x2 dock and the All-apps bar stacked.
  */
 final class HomeLayout extends ViewGroup {
     private final View gauge;
     private final View clock;
+    private final View prayers;
     private final View chip;
     private final View media;
     private final View dock;
     private final View allApps;
     private final Rect gaugeRect = new Rect();
     private final Rect clockRect = new Rect();
+    private final Rect prayersRect = new Rect();
     private final Rect chipRect = new Rect();
     private final Rect mediaRect = new Rect();
     private final Rect dockRect = new Rect();
@@ -37,14 +41,16 @@ final class HomeLayout extends ViewGroup {
     private final int gap;
     private final int dockSize;
     private final int headerHeight;
+    private final int prayersHeight;
     private final int chipHeight;
     private boolean portrait;
     private boolean gaugeRight;
 
-    HomeLayout(Context c, View gauge, View clock, View chip, View media, View dock, View allApps) {
+    HomeLayout(Context c, View gauge, View clock, View prayers, View chip, View media, View dock, View allApps) {
         super(c);
         this.gauge = gauge;
         this.clock = clock;
+        this.prayers = prayers;
         this.chip = chip;
         this.media = media;
         this.dock = dock;
@@ -52,10 +58,12 @@ final class HomeLayout extends ViewGroup {
         margin = Ui.dp(c, 16);
         gap = Ui.dp(c, 12);
         dockSize = Ui.dp(c, 128);
-        headerHeight = Ui.dp(c, 120);
+        headerHeight = Ui.dp(c, 96);
+        prayersHeight = Ui.dp(c, Ui.TOUCH);
         chipHeight = Ui.dp(c, Ui.TOUCH);
         addView(gauge);
         addView(clock);
+        addView(prayers);
         addView(media);
         addView(dock);
         addView(allApps);
@@ -112,7 +120,13 @@ final class HomeLayout extends ViewGroup {
             set(gaugeRect, gaugeLeft, top, gaugeLeft + gaugeW, bandBottom);
             int headerH = Math.max(0, Math.min(headerHeight, (bandBottom - top) / 3));
             set(clockRect, x0, top, x1, top + headerH);
-            set(mediaRect, x0, top + headerH + gap, x1, bandBottom);
+            int y = top + headerH + gap;
+            if (prayers.getVisibility() != GONE) {
+                int ph = Math.max(0, Math.min(prayersHeight, (bandBottom - y) / 3));
+                set(prayersRect, x0, y, x1, y + ph);
+                y += ph + gap;
+            }
+            set(mediaRect, x0, y, x1, bandBottom);
         } else {
             int barH = Math.min(dockSize, h / 9);
             int dockH = Math.min(dockSize * 2, h / 4);
@@ -123,6 +137,10 @@ final class HomeLayout extends ViewGroup {
             set(dockRect, left, dockTop, right, dockTop + dockH);
             set(clockRect, left, top, right, top + headerH);
             int gaugeTop = top + headerH + gap;
+            if (prayers.getVisibility() != GONE) {
+                set(prayersRect, left, gaugeTop, right, gaugeTop + prayersHeight);
+                gaugeTop += prayersHeight + gap;
+            }
             set(gaugeRect, left, gaugeTop, right, gaugeTop + gaugeH);
             set(mediaRect, left, gaugeTop + gaugeH + gap, right, dockTop - gap);
         }
@@ -139,6 +157,7 @@ final class HomeLayout extends ViewGroup {
 
         measure(gauge, gaugeRect);
         measure(clock, clockRect);
+        if (prayers.getVisibility() != GONE) measure(prayers, prayersRect);
         measure(media, mediaRect);
         measure(dock, dockRect);
         measure(allApps, allAppsRect);
@@ -148,6 +167,7 @@ final class HomeLayout extends ViewGroup {
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         layout(gauge, gaugeRect);
         layout(clock, clockRect);
+        if (prayers.getVisibility() != GONE) layout(prayers, prayersRect);
         layout(media, mediaRect);
         layout(dock, dockRect);
         layout(allApps, allAppsRect);

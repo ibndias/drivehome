@@ -56,6 +56,8 @@ public class HomeActivity extends Activity
     private static final String KEY_TILE = "tile_";
     /** True = speed gauge on the right edge (driver sits on the right). */
     private static final String KEY_GAUGE_RIGHT = "gauge_right";
+    /** True = prayer-time strip hidden (system menu). */
+    private static final String KEY_PRAYERS_HIDDEN = "prayers_hidden";
     private static final int APP_SLOTS = 8;
     private static final long SPEED_STALE_MS = 5000L;
 
@@ -93,6 +95,8 @@ public class HomeActivity extends Activity
     private TileGrid dock;
     private SpeedGauge gauge;
     private ClockView clockView;
+    private PrayerStrip prayerStrip;
+    private Prayers prayers;
     private TextView updateChip;
     private MediaCard mediaCard;
     private DrawerView drawer;
@@ -142,6 +146,7 @@ public class HomeActivity extends Activity
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        prayers = new Prayers(prefs);
         migrateOldTiles();
         setContentView(buildUi());
         applyLayoutMode(getResources().getConfiguration());
@@ -264,6 +269,11 @@ public class HomeActivity extends Activity
         clockView = new ClockView(this);
         clockView.setOnLongClickListener(systemMenu);
 
+        // Today's prayer times from the GPS position, computed offline. Tap = full schedule + method.
+        prayerStrip = new PrayerStrip(this);
+        prayerStrip.setOnClickListener(v -> showPrayerSheet());
+        prayerStrip.setVisibility(prefs.getBoolean(KEY_PRAYERS_HIDDEN, false) ? View.GONE : View.VISIBLE);
+
         // Shown only when Updater has a newer, verified APK downloaded. Tap -> Android's install prompt.
         updateChip = Ui.text(this, dp(Ui.T_BODY), Ui.WHITE, Ui.medium());
         updateChip.setGravity(Gravity.CENTER);
@@ -300,7 +310,7 @@ public class HomeActivity extends Activity
         allApps.setBackground(Ui.pressableCard(this));
         allApps.setOnClickListener(v -> openDrawer());
 
-        home = new HomeLayout(this, gauge, clockView, updateChip, mediaCard, dock, allApps);
+        home = new HomeLayout(this, gauge, clockView, prayerStrip, updateChip, mediaCard, dock, allApps);
         home.setGaugeRight(prefs.getBoolean(KEY_GAUGE_RIGHT, false));
         root.addView(home, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -374,6 +384,154 @@ public class HomeActivity extends Activity
         } catch (RuntimeException e) {
             Log.w(TAG, "clock", e);
         }
+        updatePrayers(); // once a minute, and on time / time-zone / date changes
+    }
+
+    private java.text.DateFormat timeFormat() {
+        return new SimpleDateFormat(DateFormat.is24HourFormat(this) ? "HH:mm" : "h:mm", Locale.getDefault());
+    }
+
+    // ------------------------------------------------------------------------------------------ prayer times
+
+    private void updatePrayers() {
+        if (prayerStrip == null || prayerStrip.getVisibility() == View.GONE) return;
+        try {
+            if (!prayers.hasPosition()) {
+                prayerStrip.setMessage(hasFineLocation()
+                        ? "Prayer times: waiting for the first GPS fix…"
+                        : "Prayer times need location access");
+                return;
+            }
+            Prayers.Now n = prayers.at(System.currentTimeMillis());
+            if (n == null) {
+                prayerStrip.setMessage("Prayer times can't be computed at this latitude today");
+                return;
+            }
+            Locale loc = Locale.getDefault();
+            String[] all = Prayers.names(loc);
+            java.text.DateFormat f = timeFormat();
+            String[] names = new String[PrayerStrip.CELLS];
+            String[] times = new String[PrayerStrip.CELLS];
+            for (int i = 0; i < PrayerStrip.CELLS; i++) {
+                int k = PrayerTimes.PRAYERS[i];
+                names[i] = all[k];
+                times[i] = f.format(new Date(n.times[k]));
+            }
+            prayerStrip.setSchedule(names, times, Prayers.noteTemplate(loc));
+            prayerStrip.setState(n.highlight, Prayers.note(n, loc), n.firstUpcoming);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "prayers", e);
+        }
+    }
+
+    /** First run with no saved position: start from the newest last-known fix, if any. */
+    private void seedPrayerPosition(LocationManager lm) {
+        if (prayers.hasPosition() || lm == null) return;
+        Location best = null;
+        for (String p : new String[] {LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER}) {
+            try {
+                Location l = lm.getLastKnownLocation(p);
+                if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
+            } catch (RuntimeException ignored) {
+                // provider missing or not allowed
+            }
+        }
+        if (prayers.seed(best)) updatePrayers();
+    }
+
+    /** Tap on the strip: the whole day (or tomorrow, after Isha), the method and the Asr rule. */
+    private void showPrayerSheet() {
+        if (!prayers.hasPosition()) {
+            toast(hasFineLocation() ? "Waiting for the first GPS fix" : "Allow location access for prayer times");
+            return;
+        }
+        Locale loc = Locale.getDefault();
+        boolean malay = Prayers.malayWorld(loc);
+        long now = System.currentTimeMillis();
+        Prayers.Now n = prayers.at(now);
+        ArrayList<Sheet.Row> rows = new ArrayList<>(12);
+        String subtitle;
+        if (n != null) {
+            String[] all = Prayers.names(loc);
+            java.text.DateFormat f = timeFormat();
+            int highlighted = PrayerTimes.PRAYERS[n.highlight];
+            for (int k = malay ? PrayerTimes.IMSAK : PrayerTimes.FAJR; k <= PrayerTimes.ISHA; k++) {
+                // Information rows: the time is what matters (bright); not tappable.
+                Sheet.Row r = new Sheet.Row(all[k], null);
+                r.note = f.format(new Date(n.times[k]));
+                r.enabled = false;
+                r.color = k == highlighted ? Ui.ACCENT : Ui.TEXT2;
+                r.noteColor = k == highlighted ? Ui.ACCENT : Ui.TEXT;
+                rows.add(r);
+            }
+            if (rows.size() % 2 == 1) {
+                Sheet.Row blank = new Sheet.Row("", null); // keeps the settings rows on one line
+                blank.enabled = false;
+                rows.add(blank);
+            }
+            String day = malay ? (n.tomorrow ? "Besok" : "Hari ini") : (n.tomorrow ? "Tomorrow" : "Today");
+            subtitle = day + ", " + new SimpleDateFormat("EEEE d MMMM", loc).format(new Date(n.times[PrayerTimes.FAJR]));
+        } else {
+            subtitle = "Can't be computed at this latitude today";
+        }
+        subtitle += " · " + String.format(Locale.US, "%.4f, %.4f", prayers.lat(), prayers.lng());
+        long fix = prayers.lastFix();
+        subtitle += fix > 0 && now - fix < 120000L ? " · GPS now" : " · saved position";
+
+        PrayerTimes.Method m = prayers.method();
+        boolean auto = Prayers.AUTO.equals(prayers.methodChoice());
+        Sheet.Row method = new Sheet.Row("Method", this::showPrayerMethods);
+        method.note = auto ? "Auto · " + m.name : m.name;
+        method.noteColor = Ui.ACCENT; // settings: the current choice in accent = tap to change
+        rows.add(method);
+        final boolean hanafi = prayers.hanafi();
+        Sheet.Row asr = new Sheet.Row("Asr rule", () -> {
+            prayers.setHanafi(!hanafi);
+            updatePrayers();
+            showPrayerSheet();
+        });
+        asr.note = hanafi ? "Hanafi" : "Standard (Shafi'i)";
+        asr.noteColor = Ui.ACCENT;
+        rows.add(asr);
+
+        GridView grid = Sheet.rows(this, rows, 2, this::pick);
+        showDialog(Sheet.create(this, null, Prayers.title(loc), subtitle, grid, listHeight(rows.size(), 2, 0)),
+                dp(960));
+    }
+
+    private void showPrayerMethods() {
+        String choice = prayers.methodChoice();
+        ArrayList<Sheet.Row> rows = new ArrayList<>(PrayerTimes.METHODS.length + 1);
+        String auto = prayers.hasPosition()
+                ? PrayerTimes.forLocation(prayers.lat(), prayers.lng()).name : "by location";
+        Sheet.Row a = new Sheet.Row("Automatic · " + auto, () -> setPrayerMethod(Prayers.AUTO));
+        if (Prayers.AUTO.equals(choice)) {
+            a.check = true;
+            a.color = Ui.ACCENT;
+        } else {
+            a.note = "by location";
+        }
+        rows.add(a);
+        for (final PrayerTimes.Method m : PrayerTimes.METHODS) {
+            Sheet.Row r = new Sheet.Row(m.name, () -> setPrayerMethod(m.id));
+            if (m.id.equals(choice)) {
+                r.check = true;
+                r.color = Ui.ACCENT;
+            } else {
+                r.note = m.detail();
+            }
+            rows.add(r);
+        }
+        GridView list = Sheet.rows(this, rows, 1, this::pick);
+        showDialog(Sheet.create(this, null, "Calculation method", "Use the one your local mosque follows",
+                list, listHeight(rows.size(), 1, 0)), dp(960));
+    }
+
+    private void setPrayerMethod(String id) {
+        prayers.setMethodChoice(id);
+        updatePrayers();
+        showPrayerSheet();
     }
 
     // ------------------------------------------------------------------------------------------ GPS speed
@@ -401,6 +559,7 @@ public class HomeActivity extends Activity
             lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, locationListener, Looper.getMainLooper());
             locationManager = lm;
             locationActive = true;
+            seedPrayerPosition(lm);
         } catch (SecurityException e) {
             Log.w(TAG, "location permission", e);
         } catch (RuntimeException e) {
@@ -424,6 +583,7 @@ public class HomeActivity extends Activity
         setSpeed(l.hasSpeed() ? Math.max(0, Math.round(l.getSpeed() * 3.6f)) : SpeedGauge.UNKNOWN);
         handler.removeCallbacks(speedStale);
         handler.postDelayed(speedStale, SPEED_STALE_MS); // fix lost -> "--"
+        if (prayers.onLocation(l)) updatePrayers(); // only after moving a few km
     }
 
     /** At most 1 Hz; the gauge ignores unchanged values and never re-lays out. */
@@ -763,7 +923,7 @@ public class HomeActivity extends Activity
     }
 
     private void showSystemMenu() {
-        ArrayList<Sheet.Row> rows = new ArrayList<>(4);
+        ArrayList<Sheet.Row> rows = new ArrayList<>(6);
         rows.add(new Sheet.Row("Original launcher", this::openOriginalLauncher));
         rows.add(new Sheet.Row("Choose home app", this::openHomeSettings));
         rows.add(new Sheet.Row("Android settings", this::openAndroidSettings));
@@ -778,6 +938,12 @@ public class HomeActivity extends Activity
         rows.add(new Sheet.Row(right ? "Move speed to the left" : "Move speed to the right", () -> {
             prefs.edit().putBoolean(KEY_GAUGE_RIGHT, !right).apply();
             home.setGaugeRight(!right);
+        }));
+        final boolean prayersHidden = prayerStrip.getVisibility() == View.GONE;
+        rows.add(new Sheet.Row(prayersHidden ? "Show prayer times" : "Hide prayer times", () -> {
+            prefs.edit().putBoolean(KEY_PRAYERS_HIDDEN, !prayersHidden).apply();
+            prayerStrip.setVisibility(prayersHidden ? View.VISIBLE : View.GONE);
+            updatePrayers();
         }));
         showMenu(null, "DriveHome", null, rows);
     }

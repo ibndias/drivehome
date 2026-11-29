@@ -35,6 +35,7 @@ final class Sheet {
         int color = Ui.TEXT;
         /** Right-aligned secondary text. */
         String note;
+        int noteColor = Ui.TEXT2;
         /** Right-aligned check mark (instead of a note). */
         boolean check;
         boolean enabled = true;
