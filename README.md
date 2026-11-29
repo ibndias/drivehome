@@ -14,12 +14,19 @@ The home screen is a "cockpit": what the driver glances at is the hero, apps are
   too), the calculation method (automatic by region: Kemenag in Indonesia, Umm al-Qura in Arabia,
   ISNA in North America, MWL elsewhere…) and the Asr rule. Kemenag times include its official
   margin (+2 min, Dhuhr +3) and match its published Jakarta schedule to the minute.
+- Alert at the start of each prayer, also while Maps is in front: a heads-up notification and a
+  sound — a built-in chime, or your own adhan (pick an audio file once from USB, SD card or
+  Downloads; it is copied into the app). Plays at the media volume; music pauses for the adhan and
+  resumes after. Tap the alert, its Stop button or the prayer strip to silence it. A parked
+  (sleeping) unit is never woken, and an alert that would come late is dropped.
+  Prayer sheet → **Alert**: chime / audio file / notification only / off, and **Test sound**.
 - Dock of 8 pinned apps + **All apps** drawer.
   - Long-press an app in the drawer → **Pin to home screen** (pick the slot to replace) / App info.
   - Long-press a dock app → choose another app for the slot (an app already on home swaps places),
     or **Remove from home** (the slot goes back to its default).
 - Long-press the gauge or the clock → original launcher / choose home app / Android settings /
-  check for updates / move the gauge to the other side (left- or right-hand drive) / hide prayer times.
+  check for updates / move the gauge to the other side (left- or right-hand drive) / hide prayer
+  times (and their alerts).
 
 ## Work anywhere, go to the car only to deploy
 

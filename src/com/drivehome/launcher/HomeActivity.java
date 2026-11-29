@@ -56,8 +56,7 @@ public class HomeActivity extends Activity
     private static final String KEY_TILE = "tile_";
     /** True = speed gauge on the right edge (driver sits on the right). */
     private static final String KEY_GAUGE_RIGHT = "gauge_right";
-    /** True = prayer-time strip hidden (system menu). */
-    private static final String KEY_PRAYERS_HIDDEN = "prayers_hidden";
+    private static final int REQUEST_PRAYER_SOUND = 41;
     private static final int APP_SLOTS = 8;
     private static final long SPEED_STALE_MS = 5000L;
 
@@ -140,12 +139,17 @@ public class HomeActivity extends Activity
         }
     };
 
+    /** The app's preferences (also read by PrayerAlarm / PrayerSound, outside this activity). */
+    static SharedPreferences prefs(Context c) {
+        return c.getSharedPreferences(PREFS, MODE_PRIVATE);
+    }
+
     // ------------------------------------------------------------------------------------------ lifecycle
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        prefs = prefs(this);
         prayers = new Prayers(prefs);
         migrateOldTiles();
         setContentView(buildUi());
@@ -167,6 +171,7 @@ public class HomeActivity extends Activity
         registerTimeReceiver();
         updateClock();
         startLocation();
+        PrayerAlarm.schedule(this, prayers); // also after an update, a reboot or a missed alarm
         mediaCard.start();
         Updater updater = Updater.get(this);
         updater.setListener(this);
@@ -271,8 +276,14 @@ public class HomeActivity extends Activity
 
         // Today's prayer times from the GPS position, computed offline. Tap = full schedule + method.
         prayerStrip = new PrayerStrip(this);
-        prayerStrip.setOnClickListener(v -> showPrayerSheet());
-        prayerStrip.setVisibility(prefs.getBoolean(KEY_PRAYERS_HIDDEN, false) ? View.GONE : View.VISIBLE);
+        prayerStrip.setOnClickListener(v -> {
+            if (PrayerSound.playing) {
+                PrayerSound.stop(this); // the adhan is on: one big target to silence it
+            } else {
+                showPrayerSheet();
+            }
+        });
+        prayerStrip.setVisibility(prayers.hidden() ? View.GONE : View.VISIBLE);
 
         // Shown only when Updater has a newer, verified APK downloaded. Tap -> Android's install prompt.
         updateChip = Ui.text(this, dp(Ui.T_BODY), Ui.WHITE, Ui.medium());
@@ -437,7 +448,7 @@ public class HomeActivity extends Activity
                 // provider missing or not allowed
             }
         }
-        if (prayers.seed(best)) updatePrayers();
+        if (prayers.seed(best)) prayerSettingsChanged();
     }
 
     /** Tap on the strip: the whole day (or tomorrow, after Isha), the method and the Asr rule. */
@@ -488,12 +499,29 @@ public class HomeActivity extends Activity
         final boolean hanafi = prayers.hanafi();
         Sheet.Row asr = new Sheet.Row("Asr rule", () -> {
             prayers.setHanafi(!hanafi);
-            updatePrayers();
+            prayerSettingsChanged();
             showPrayerSheet();
         });
         asr.note = hanafi ? "Hanafi" : "Standard (Shafi'i)";
         asr.noteColor = Ui.ACCENT;
         rows.add(asr);
+
+        String mode = prayers.alertMode(PrayerSound.file(this).isFile());
+        Sheet.Row alert = new Sheet.Row("Alert", this::showPrayerAlerts);
+        alert.note = alertLabel(mode);
+        alert.noteColor = Ui.ACCENT;
+        rows.add(alert);
+        Sheet.Row test;
+        if (PrayerSound.playing) {
+            test = new Sheet.Row("Stop sound", () -> PrayerSound.stop(this));
+        } else {
+            boolean audible = Prayers.ALERT_CHIME.equals(mode) || Prayers.ALERT_FILE.equals(mode);
+            test = new Sheet.Row("Test sound", () -> PrayerSound.play(this, -1, 0L, true));
+            test.note = audible ? "Play now" : "No sound chosen";
+            test.enabled = audible;
+            if (!audible) test.color = Ui.TEXT2;
+        }
+        rows.add(test);
 
         GridView grid = Sheet.rows(this, rows, 2, this::pick);
         showDialog(Sheet.create(this, null, Prayers.title(loc), subtitle, grid, listHeight(rows.size(), 2, 0)),
@@ -530,8 +558,104 @@ public class HomeActivity extends Activity
 
     private void setPrayerMethod(String id) {
         prayers.setMethodChoice(id);
-        updatePrayers();
+        prayerSettingsChanged();
         showPrayerSheet();
+    }
+
+    /** New position, method or Asr rule: redraw the strip and move the next alert. */
+    private void prayerSettingsChanged() {
+        updatePrayers();
+        PrayerAlarm.schedule(this, prayers);
+    }
+
+    private String alertLabel(String mode) {
+        if (Prayers.ALERT_FILE.equals(mode)) return shortName(prayers.soundName());
+        if (Prayers.ALERT_SILENT.equals(mode)) return "Notification only";
+        if (Prayers.ALERT_OFF.equals(mode)) return "Off";
+        return "Chime";
+    }
+
+    private static String shortName(String name) {
+        if (name == null || name.isEmpty()) return "Audio file";
+        return name.length() <= 26 ? name : name.substring(0, 25) + "\u2026";
+    }
+
+    /** What plays at the start of each prayer. */
+    private void showPrayerAlerts() {
+        boolean hasFile = PrayerSound.file(this).isFile();
+        String mode = prayers.alertMode(hasFile);
+        ArrayList<Sheet.Row> rows = new ArrayList<>(5);
+        rows.add(alertRow("Chime", "Built in, 3 seconds", Prayers.ALERT_CHIME, mode));
+        if (hasFile) {
+            rows.add(alertRow(shortName(prayers.soundName()), "Your audio file", Prayers.ALERT_FILE, mode));
+            Sheet.Row other = new Sheet.Row("Choose another audio file\u2026", this::pickPrayerSound);
+            other.note = "MP3, M4A, OGG, WAV";
+            rows.add(other);
+        } else {
+            Sheet.Row choose = new Sheet.Row("Adhan or other audio file\u2026", this::pickPrayerSound);
+            choose.note = "USB, SD card or Downloads";
+            rows.add(choose);
+        }
+        rows.add(alertRow("Notification only", "No sound", Prayers.ALERT_SILENT, mode));
+        rows.add(alertRow("Off", "No alerts", Prayers.ALERT_OFF, mode));
+        GridView list = Sheet.rows(this, rows, 1, this::pick);
+        showDialog(Sheet.create(this, null, "Alert at prayer time",
+                "Plays at the media volume. Tap the alert or the prayer strip to stop it.",
+                list, listHeight(rows.size(), 1, 0)), dp(960));
+    }
+
+    private Sheet.Row alertRow(String label, String note, final String value, String mode) {
+        Sheet.Row r = new Sheet.Row(label, () -> {
+            prayers.setAlertMode(value);
+            PrayerAlarm.schedule(this, prayers);
+            showPrayerSheet();
+        });
+        if (value.equals(mode)) {
+            r.check = true;
+            r.color = Ui.ACCENT;
+        } else {
+            r.note = note;
+        }
+        return r;
+    }
+
+    /** The system file picker (Android's own, else any app that offers audio). */
+    private void pickPrayerSound() {
+        Intent open = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*");
+        Intent get = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*");
+        for (Intent i : new Intent[] {open, get}) {
+            try {
+                startActivityForResult(i, REQUEST_PRAYER_SOUND);
+                return;
+            } catch (ActivityNotFoundException | SecurityException e) {
+                Log.w(TAG, "picker " + i.getAction(), e);
+            }
+        }
+        toast("No file picker on this unit");
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_PRAYER_SOUND) return;
+        final Uri uri = resultCode == RESULT_OK && data != null ? data.getData() : null;
+        if (uri == null) return;
+        final Context app = getApplicationContext();
+        toast("Copying the audio file\u2026");
+        new Thread(() -> {
+            final String name = PrayerSound.importFile(app, uri); // copy + check it plays
+            handler.post(() -> {
+                if (name == null) {
+                    toast("Can't play that file \u2014 try an MP3");
+                    return;
+                }
+                prayers.setSoundName(name);
+                prayers.setAlertMode(Prayers.ALERT_FILE);
+                PrayerAlarm.schedule(this, prayers);
+                toast("Prayer alert: " + name);
+                if (!isFinishing() && !isDestroyed()) showPrayerSheet();
+            });
+        }, "prayer-sound-import").start();
     }
 
     // ------------------------------------------------------------------------------------------ GPS speed
@@ -583,7 +707,7 @@ public class HomeActivity extends Activity
         setSpeed(l.hasSpeed() ? Math.max(0, Math.round(l.getSpeed() * 3.6f)) : SpeedGauge.UNKNOWN);
         handler.removeCallbacks(speedStale);
         handler.postDelayed(speedStale, SPEED_STALE_MS); // fix lost -> "--"
-        if (prayers.onLocation(l)) updatePrayers(); // only after moving a few km
+        if (prayers.onLocation(l)) prayerSettingsChanged(); // only after moving a few km
     }
 
     /** At most 1 Hz; the gauge ignores unchanged values and never re-lays out. */
@@ -939,12 +1063,15 @@ public class HomeActivity extends Activity
             prefs.edit().putBoolean(KEY_GAUGE_RIGHT, !right).apply();
             home.setGaugeRight(!right);
         }));
-        final boolean prayersHidden = prayerStrip.getVisibility() == View.GONE;
-        rows.add(new Sheet.Row(prayersHidden ? "Show prayer times" : "Hide prayer times", () -> {
-            prefs.edit().putBoolean(KEY_PRAYERS_HIDDEN, !prayersHidden).apply();
+        final boolean prayersHidden = prayers.hidden();
+        Sheet.Row prayerRow = new Sheet.Row(prayersHidden ? "Show prayer times" : "Hide prayer times", () -> {
+            prayers.setHidden(!prayersHidden);
             prayerStrip.setVisibility(prayersHidden ? View.VISIBLE : View.GONE);
-            updatePrayers();
-        }));
+            if (!prayersHidden) PrayerSound.stop(this);
+            prayerSettingsChanged();
+        });
+        prayerRow.note = prayersHidden ? null : "and their alerts";
+        rows.add(prayerRow);
         showMenu(null, "DriveHome", null, rows);
     }
 

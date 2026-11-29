@@ -326,7 +326,7 @@ try {
     Invoke-Tool 'zipalign check' $zipalign @('-c', '-p', '4', $aligned)
 
     # -------------------------------------------------------------- 7. sign ---
-    Write-Step 'apksigner sign (debug keystore)'
+    Write-Step 'apksigner sign'
     Invoke-Tool 'apksigner sign' $java ($javaToolOpts + @('-jar', $signJar, 'sign',
         '--ks', $KeyStore,
         '--ks-key-alias', $KeyAlias,

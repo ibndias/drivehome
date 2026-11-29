@@ -19,6 +19,17 @@ final class Prayers {
     private static final String KEY_LNG = "prayer_lng";
     private static final String KEY_METHOD = "prayer_method";
     private static final String KEY_HANAFI = "prayer_hanafi";
+    /** True = strip hidden (system menu); also turns the alerts off. */
+    private static final String KEY_HIDDEN = "prayers_hidden";
+    private static final String KEY_ALERT = "prayer_alert";
+    /** Display name of the imported audio file (the copy lives in PrayerSound.file()). */
+    private static final String KEY_SOUND_NAME = "prayer_sound_name";
+
+    /** Alert at the start of each prayer: built-in chime, the user's audio file, no sound, none. */
+    static final String ALERT_CHIME = "chime";
+    static final String ALERT_FILE = "file";
+    static final String ALERT_SILENT = "silent";
+    static final String ALERT_OFF = "off";
     /** Save the new position (and recompute) after moving this far: ~3 km, a few seconds of time. */
     private static final double MOVE_DEG = 0.03;
     /** A prayer stays highlighted as "now" for this long after it begins. */
@@ -118,6 +129,49 @@ final class Prayers {
         prefs.edit().putBoolean(KEY_HANAFI, on).apply();
     }
 
+    boolean hidden() {
+        return prefs.getBoolean(KEY_HIDDEN, false);
+    }
+
+    void setHidden(boolean hidden) {
+        prefs.edit().putBoolean(KEY_HIDDEN, hidden).apply();
+    }
+
+    /** One of ALERT_*; ALERT_FILE only while an imported file exists (else the chime). */
+    String alertMode(boolean fileExists) {
+        String m = prefs.getString(KEY_ALERT, ALERT_CHIME);
+        if (ALERT_FILE.equals(m)) return fileExists ? m : ALERT_CHIME;
+        return ALERT_SILENT.equals(m) || ALERT_OFF.equals(m) ? m : ALERT_CHIME;
+    }
+
+    void setAlertMode(String mode) {
+        prefs.edit().putString(KEY_ALERT, mode).apply();
+    }
+
+    String soundName() {
+        return prefs.getString(KEY_SOUND_NAME, null);
+    }
+
+    void setSoundName(String name) {
+        prefs.edit().putString(KEY_SOUND_NAME, name).apply();
+    }
+
+    /** The first of the five prayers that begins after `after`: {PrayerTimes index, epoch millis}, or null. */
+    long[] nextStart(long after) {
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(after);
+        for (int d = 0; d < 2; d++) {
+            long[] t = day(cal);
+            if (t != null) {
+                for (int k : PrayerTimes.PRAYERS) {
+                    if (t[k] > after) return new long[] {k, t[k]};
+                }
+            }
+            cal.add(Calendar.DAY_OF_MONTH, 1);
+        }
+        return null;
+    }
+
     /** Schedule for the local date of cal, or null (no position, or no sunrise/sunset there). */
     long[] day(Calendar cal) {
         if (!hasPosition()) return null;
@@ -192,6 +246,14 @@ final class Prayers {
     /** Widest possible note, for a stable plate width. */
     static String noteTemplate(Locale l) {
         return malayWorld(l) ? "23j 59m lagi" : "in 23h 59m";
+    }
+
+    /** Alert text: "It's time for Maghrib" / "Sudah masuk waktu Maghrib". */
+    static String alertText(String name, Locale l) {
+        String lang = l == null ? "" : l.getLanguage();
+        if ("in".equals(lang) || "id".equals(lang)) return "Sudah masuk waktu " + name;
+        if ("ms".equals(lang)) return "Telah masuk waktu " + name;
+        return "It's time for " + name;
     }
 
     static String title(Locale l) {
