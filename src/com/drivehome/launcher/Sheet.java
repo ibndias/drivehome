@@ -54,6 +54,12 @@ final class Sheet {
 
     /** Creates (does not show) a sheet. bodyHeight is in px. */
     static Dialog create(Context c, Bitmap icon, String title, String subtitle, View body, int bodyHeight) {
+        return create(c, icon, title, subtitle, null, body, bodyHeight);
+    }
+
+    /** As above, with headerExtra (e.g. buttons) between the title and the close button. */
+    static Dialog create(Context c, Bitmap icon, String title, String subtitle, View headerExtra, View body,
+            int bodyHeight) {
         LinearLayout root = new LinearLayout(c);
         root.setOrientation(LinearLayout.VERTICAL);
 
@@ -88,6 +94,12 @@ final class Sheet {
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         tlp.setMarginEnd(Ui.dp(c, 16));
         header.addView(texts, tlp);
+        if (headerExtra != null) {
+            LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            xlp.setMarginEnd(Ui.dp(c, 16));
+            header.addView(headerExtra, xlp);
+        }
 
         final Dialog d = new Dialog(c, android.R.style.Theme_Material_Dialog);
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -122,17 +134,7 @@ final class Sheet {
     /** A list (columns = 1) or multi-column grid of rows without ripple, glow or fading scrollbars. */
     static GridView rows(Context c, final List<Row> rows, int columns, final OnPick onPick) {
         final int rowHeight = Ui.dp(c, RowView.HEIGHT);
-        GridView grid = new GridView(c);
-        grid.setNumColumns(Math.max(1, columns));
-        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
-        grid.setHorizontalSpacing(Ui.dp(c, 8));
-        grid.setVerticalSpacing(0);
-        grid.setSelector(new ColorDrawable(Color.TRANSPARENT)); // rows draw their own pressed state
-        grid.setCacheColorHint(Color.TRANSPARENT);
-        grid.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        grid.setVerticalFadingEdgeEnabled(false);
-        grid.setScrollbarFadingEnabled(false);
-        grid.setScrollingCacheEnabled(false);
+        GridView grid = grid(c, columns);
         grid.setAdapter(new BaseAdapter() {
             @Override
             public int getCount() {
@@ -178,6 +180,22 @@ final class Sheet {
             Row r = rows.get(position);
             if (r.enabled) onPick.onPick(r);
         });
+        return grid;
+    }
+
+    /** An empty list / grid in the sheet style (for rows other than Row); set the adapter yourself. */
+    static GridView grid(Context c, int columns) {
+        GridView grid = new GridView(c);
+        grid.setNumColumns(Math.max(1, columns));
+        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        grid.setHorizontalSpacing(Ui.dp(c, 8));
+        grid.setVerticalSpacing(0);
+        grid.setSelector(new ColorDrawable(Color.TRANSPARENT)); // rows draw their own pressed state
+        grid.setCacheColorHint(Color.TRANSPARENT);
+        grid.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        grid.setVerticalFadingEdgeEnabled(false);
+        grid.setScrollbarFadingEnabled(false);
+        grid.setScrollingCacheEnabled(false);
         return grid;
     }
 }

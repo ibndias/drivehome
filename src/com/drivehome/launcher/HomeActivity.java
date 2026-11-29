@@ -22,6 +22,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.format.DateFormat;
 import android.util.Log;
@@ -30,9 +31,13 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.AbsListView;
+import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
 import android.widget.GridView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -49,7 +54,7 @@ import java.util.Locale;
  * overlay; menus and pickers are {@link Sheet} dialogs.
  */
 public class HomeActivity extends Activity
-        implements AppRepository.Listener, DrawerView.Host, MediaCard.Host, Updater.Listener {
+        implements AppRepository.Listener, DrawerView.Host, MediaCard.Host, Updater.Listener, KajianCard.Host {
     private static final String TAG = "DriveHome";
     private static final String PREFS = "drivehome";
     /** Slot assignments: "tile_<index>" = flattened component (same storage as the old tile grid). */
@@ -57,6 +62,12 @@ public class HomeActivity extends Activity
     /** True = speed gauge on the right edge (driver sits on the right). */
     private static final String KEY_GAUGE_RIGHT = "gauge_right";
     private static final int REQUEST_PRAYER_SOUND = 41;
+    private static final String KEY_KAJIAN_HIDDEN = "kajian_hidden";
+    /** Home panel: today's kajian within this distance (straight line) come first, soonest first. */
+    private static final double KAJIAN_NEARBY_KM = 15;
+    /** "Soonest" order: only this close (a kajian on the other side of the country isn't soon). */
+    private static final double KAJIAN_SOON_KM = 30;
+    private static final int KAJIAN_MAX_ROWS = 60;
     private static final int APP_SLOTS = 8;
     private static final long SPEED_STALE_MS = 5000L;
 
@@ -97,15 +108,24 @@ public class HomeActivity extends Activity
     private PrayerStrip prayerStrip;
     private Prayers prayers;
     private TextView updateChip;
+    private KajianCard kajianCard;
     private MediaCard mediaCard;
     private DrawerView drawer;
     private Dialog dialog;
 
     private int layoutMode = -1; // 0 = landscape, 1 = portrait
     private boolean timeReceiverRegistered;
+    private boolean resumed;
     private boolean locationActive;
     private boolean closeDrawerWhenHidden;
     private LocationManager locationManager;
+    /** Latest GPS fix (kajian distances), or null. */
+    private Location lastFix;
+    /** The kajian list last shown: its date and order; on screen while dialog == kajianDialog. */
+    private String kajianDate;
+    private boolean kajianByTime;
+    private Dialog kajianDialog;
+    private final Kajian.Listener kajianListener = this::onKajianChanged;
 
     private final BroadcastReceiver timeReceiver = new BroadcastReceiver() {
         @Override
@@ -169,10 +189,12 @@ public class HomeActivity extends Activity
         super.onResume();
         if (closeDrawerWhenHidden) closeDrawer();
         registerTimeReceiver();
+        resumed = true;
+        Kajian.get(this).setListener(kajianListener);
         updateClock();
         startLocation();
         PrayerAlarm.schedule(this, prayers); // also after an update, a reboot or a missed alarm
-        mediaCard.start();
+        if (kajianHidden()) mediaCard.start(); // else the kajian panel has its place
         Updater updater = Updater.get(this);
         updater.setListener(this);
         syncUpdateChip();
@@ -183,8 +205,10 @@ public class HomeActivity extends Activity
     protected void onPause() {
         unregisterTimeReceiver();
         stopLocation();
+        resumed = false;
         mediaCard.stop();
         Updater.get(this).setListener(null);
+        Kajian.get(this).setListener(null);
         super.onPause();
     }
 
@@ -299,7 +323,16 @@ public class HomeActivity extends Activity
             Updater.get(this).install();
         });
 
+        // The big card under the prayer times: kajian near here (KajianNow, fetched when there is
+        // internet), or the media card when kajian are hidden. syncKajian picks.
         mediaCard = new MediaCard(this, this);
+        mediaCard.setVisibility(View.GONE);
+        kajianCard = new KajianCard(this, this);
+        FrameLayout panel = new FrameLayout(this);
+        panel.addView(mediaCard, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        panel.addView(kajianCard, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // Dock: one card holding the pinned apps; each cell shows its own pressed plate.
         dock = new TileGrid(this, 0);
@@ -321,7 +354,7 @@ public class HomeActivity extends Activity
         allApps.setBackground(Ui.pressableCard(this));
         allApps.setOnClickListener(v -> openDrawer());
 
-        home = new HomeLayout(this, gauge, clockView, prayerStrip, updateChip, mediaCard, dock, allApps);
+        home = new HomeLayout(this, gauge, clockView, prayerStrip, updateChip, panel, dock, allApps);
         home.setGaugeRight(prefs.getBoolean(KEY_GAUGE_RIGHT, false));
         root.addView(home, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -396,6 +429,7 @@ public class HomeActivity extends Activity
             Log.w(TAG, "clock", e);
         }
         updatePrayers(); // once a minute, and on time / time-zone / date changes
+        syncKajian();
     }
 
     private java.text.DateFormat timeFormat() {
@@ -658,6 +692,452 @@ public class HomeActivity extends Activity
         }, "prayer-sound-import").start();
     }
 
+    // ------------------------------------------------------------------------------------------ kajian
+
+    private boolean kajianHidden() {
+        return prefs.getBoolean(KEY_KAJIAN_HIDDEN, false);
+    }
+
+    /** {lat, lng} to measure from: the live GPS fix, else the saved prayer-time position; null if none. */
+    private double[] kajianOrigin() {
+        Location l = lastFix;
+        if (l != null && SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos() < 5 * 60 * 1_000_000_000L) {
+            return new double[] {l.getLatitude(), l.getLongitude()};
+        }
+        return prayers.hasPosition() ? new double[] {prayers.lat(), prayers.lng()} : null;
+    }
+
+    /** Today's kajian within KAJIAN_NEARBY_KM that haven't ended; -1 while that isn't known. */
+    private int kajianNearby() {
+        double[] o = kajianOrigin();
+        List<Kajian.Item> items = Kajian.get(this).items(Kajian.date(0));
+        if (o == null || items == null) return -1;
+        long now = System.currentTimeMillis();
+        int n = 0;
+        for (Kajian.Item k : items) {
+            if (!k.ended(now) && Kajian.km(o[0], o[1], k.lat, k.lng) <= KAJIAN_NEARBY_KM) n++;
+        }
+        return n;
+    }
+
+    /**
+     * Each minute and on new data: fetch if due (returns at once when not), then the home panel:
+     * the next two kajian within KAJIAN_NEARBY_KM (soonest first), else the two nearest. With kajian
+     * hidden, the media card has the space back (and only then listens to media sessions).
+     */
+    private void syncKajian() {
+        if (kajianCard == null) return;
+        boolean hidden = kajianHidden();
+        kajianCard.setVisibility(hidden ? View.GONE : View.VISIBLE);
+        mediaCard.setVisibility(hidden ? View.VISIBLE : View.GONE);
+        if (!hidden) {
+            mediaCard.stop();
+        } else if (resumed) {
+            mediaCard.start();
+        }
+        if (hidden) return;
+
+        Kajian kj = Kajian.get(this);
+        String today = Kajian.date(0);
+        kj.request(today, false);
+        double[] o = kajianOrigin();
+        List<Kajian.Item> items = kj.items(today);
+        if (o == null) {
+            kajianCard.showMessage(hasFineLocation() ? "Kajian near you: waiting for the first GPS fix\u2026"
+                    : "Kajian near you needs location access", null);
+            return;
+        }
+        if (items == null) {
+            kajianCard.showMessage(kj.offline(today) ? "Kajian near you needs the internet once a day. Tap to try again."
+                    : "Loading kajian near you\u2026", null);
+            return;
+        }
+        long now = System.currentTimeMillis();
+        ArrayList<Kajian.Near> all = Kajian.near(items, o[0], o[1], now);
+        ArrayList<Kajian.Near> close = new ArrayList<>();
+        for (Kajian.Near n : all) {
+            if (n.km <= KAJIAN_NEARBY_KM) close.add(n);
+        }
+        String km = Math.round(KAJIAN_NEARBY_KM) + " km";
+        if (!close.isEmpty()) {
+            Kajian.sortByTime(close);
+            kajianCard.show(close, now, true, close.size() + " today within " + km);
+        } else if (!all.isEmpty()) {
+            kajianCard.show(all, now, true, "none within " + km + " today");
+        } else {
+            kajianCard.showMessage("No more kajian today", "tomorrow and more");
+        }
+    }
+
+    @Override
+    public void onKajianPick(Kajian.Near n) {
+        kajianDate = null; // "List" from the details opens today's list
+        showKajianDetail(n);
+    }
+
+    @Override
+    public void onKajianAll() {
+        showKajian(Kajian.date(0), false, true);
+    }
+
+    private void onKajianChanged() {
+        syncKajian();
+        // The list is open: show what changed (loaded, offline). Never requests again from here,
+        // so a failure can't turn into a retry loop.
+        if (kajianDialog != null && kajianDialog == dialog && kajianDate != null) {
+            showKajian(kajianDate, kajianByTime, false);
+        }
+    }
+
+    private static String dayName(String date) {
+        SimpleDateFormat f = new SimpleDateFormat("EEEE d MMMM", Locale.getDefault());
+        f.setTimeZone(Kajian.WIB);
+        return f.format(Kajian.noon(date));
+    }
+
+    /**
+     * The list: today's (still to come or running) or tomorrow's kajian, nearest first or soonest
+     * first (within KAJIAN_SOON_KM). load = check the server if due.
+     */
+    private void showKajian(final String date, final boolean byTime, boolean load) {
+        Kajian kj = Kajian.get(this);
+        if (load) kj.request(date, true);
+        boolean isToday = date.equals(Kajian.date(0));
+        long now = System.currentTimeMillis();
+        double[] o = kajianOrigin();
+        List<Kajian.Item> items = kj.items(date);
+        String message = null;
+        boolean retry = false;
+        ArrayList<Kajian.Near> list = null;
+        if (o == null) {
+            message = hasFineLocation() ? "Waiting for the first GPS fix\u2026" : "Kajian nearby needs location access";
+        } else if (items == null) {
+            retry = kj.offline(date) && !kj.busy(date);
+            message = retry ? "Can't reach KajianNow \u2014 no internet? Tap to try again." : "Loading kajian\u2026";
+        } else {
+            list = Kajian.near(items, o[0], o[1], isToday ? now : 0L);
+            if (byTime) {
+                for (int i = list.size() - 1; i >= 0; i--) {
+                    if (list.get(i).km > KAJIAN_SOON_KM) list.remove(i);
+                }
+                Kajian.sortByTime(list);
+            }
+            while (list.size() > KAJIAN_MAX_ROWS) list.remove(list.size() - 1);
+            if (list.isEmpty()) {
+                String km = Math.round(KAJIAN_SOON_KM) + " km";
+                message = byTime ? "No kajian within " + km + (isToday ? " for the rest of today" : " tomorrow")
+                        : isToday ? "No more kajian today" : "No kajian listed for tomorrow yet";
+            }
+        }
+
+        View content;
+        if (message != null) {
+            TextView t = Ui.text(this, dp(Ui.T_BODY), retry ? Ui.TEXT : Ui.TEXT2, Ui.regular());
+            t.setGravity(Gravity.CENTER);
+            t.setText(message);
+            if (retry) {
+                t.setBackground(Ui.pressable(0, Ui.BUTTON_PRESSED, dp(Ui.RADIUS_SMALL)));
+                t.setOnClickListener(v -> showKajian(date, byTime, true));
+            }
+            content = t;
+        } else {
+            content = kajianList(list, now, isToday);
+        }
+        // Always the full height: switching day or order never moves the buttons under the finger.
+        int height = listHeight(1000, 1, 0, dp(KajianRowView.HEIGHT));
+
+        // Day and order: in the header, so the list gets the whole height.
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        final String today = Kajian.date(0);
+        final String tomorrow = Kajian.date(1);
+        bar.addView(segment("Today", date.equals(today), () -> showKajian(today, byTime, true)));
+        bar.addView(segment("Tomorrow", date.equals(tomorrow), () -> showKajian(tomorrow, byTime, true)));
+        View space = new View(this);
+        bar.addView(space, new LinearLayout.LayoutParams(dp(16), 1));
+        bar.addView(segment("Nearest", !byTime, () -> showKajian(date, false, false)));
+        bar.addView(segment("Soonest", byTime, () -> showKajian(date, true, false)));
+
+        String subtitle = dayName(date);
+        if (items != null && kj.offline(date)) subtitle += " \u00b7 offline, saved list";
+        Dialog d = Sheet.create(this, null, "Kajian near you", subtitle, bar, content, height);
+        showDialog(d, dp(1200));
+        kajianDate = date;
+        kajianByTime = byTime;
+        kajianDialog = d;
+    }
+
+    private GridView kajianList(final List<Kajian.Near> list, final long now, final boolean live) {
+        final int rowH = dp(KajianRowView.HEIGHT);
+        GridView grid = Sheet.grid(this, 1);
+        grid.setAdapter(new BaseAdapter() {
+            @Override
+            public int getCount() {
+                return list.size() + 1; // + where the data comes from
+            }
+
+            @Override
+            public Object getItem(int position) {
+                return position < list.size() ? list.get(position) : null;
+            }
+
+            @Override
+            public long getItemId(int position) {
+                return position;
+            }
+
+            @Override
+            public int getViewTypeCount() {
+                return 2;
+            }
+
+            @Override
+            public int getItemViewType(int position) {
+                return position < list.size() ? 0 : 1;
+            }
+
+            @Override
+            public boolean areAllItemsEnabled() {
+                return false;
+            }
+
+            @Override
+            public boolean isEnabled(int position) {
+                return position < list.size();
+            }
+
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                if (position >= list.size()) {
+                    return convertView instanceof TextView ? convertView : kajianFooter();
+                }
+                KajianRowView v;
+                if (convertView instanceof KajianRowView) {
+                    v = (KajianRowView) convertView;
+                } else {
+                    v = new KajianRowView(parent.getContext());
+                    v.setLayoutParams(new AbsListView.LayoutParams(AbsListView.LayoutParams.MATCH_PARENT, rowH));
+                }
+                Kajian.Near n = list.get(position);
+                v.bind(n, live ? n.item.status(now) : "", live && n.item.ongoing(now));
+                return v;
+            }
+        });
+        grid.setOnItemClickListener((parent, view, position, id) -> {
+            if (position >= 0 && position < list.size()) showKajianDetail(list.get(position));
+        });
+        return grid;
+    }
+
+    private TextView kajianFooter() {
+        TextView t = Ui.text(this, dp(Ui.T_BODY), Ui.TEXT2, Ui.regular());
+        t.setSingleLine(false);
+        t.setMaxLines(3);
+        t.setLineSpacing(dp(4), 1f);
+        t.setPadding(dp(20), dp(14), dp(20), dp(14));
+        t.setText("Data: " + Kajian.SOURCE + ", sent in by the community and read from posters by a program: "
+                + "check with the organiser before you go. Distances are in a straight line.");
+        t.setLayoutParams(new AbsListView.LayoutParams(AbsListView.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        return t;
+    }
+
+    /** One kajian: everything known about it, with Navigate (Google Maps) and the poster. */
+    private void showKajianDetail(final Kajian.Near n) {
+        final Kajian.Item k = n.item;
+        LinearLayout fields = new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setPadding(dp(16), 0, dp(16), dp(16));
+        kajianField(fields, "When", k.when);
+        kajianField(fields, "Speaker", k.speaker);
+        kajianField(fields, "Topic", k.topic);
+        kajianField(fields, "Book", k.book);
+        kajianField(fields, "Place", k.place);
+        String addr = k.addr;
+        if (!k.city.isEmpty() && !addr.toLowerCase(Locale.ROOT).contains(k.city.toLowerCase(Locale.ROOT))) {
+            addr = addr.isEmpty() ? k.city : addr + ", " + k.city;
+        }
+        kajianField(fields, "Address", addr);
+        kajianField(fields, "Contact", k.contact);
+        kajianField(fields, "Notes", k.notes);
+        kajianField(fields, "Tags", k.tags);
+        TextView caution = multiline(Ui.TEXT2);
+        caution.setText("Read from a poster by a program: check the time and place with the organiser before you go. "
+                + "Data: " + Kajian.SOURCE + ".");
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = dp(24);
+        fields.addView(caution, clp);
+        ScrollView scroll = scroller();
+        scroll.addView(fields);
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        final String listDate = kajianDate != null ? kajianDate : Kajian.date(0);
+        buttons.addView(sheetButton("List", false, () -> showKajian(listDate, kajianByTime, false)));
+        if (!k.image.isEmpty() || !k.text.isEmpty()) {
+            buttons.addView(sheetButton(k.image.isEmpty() ? "Message" : "Poster", false, () -> showKajianSource(n)));
+        }
+        buttons.addView(sheetButton("Navigate", true, () -> {
+            dismissDialog();
+            navigateTo(k);
+        }));
+        String subtitle = Kajian.distance(n.km) + " away \u00b7 " + dayName(k.date);
+        showDialog(Sheet.create(this, null, k.title(), subtitle, buttons, scroll, sheetBodyMax()), dp(1200));
+    }
+
+    private void kajianField(LinearLayout parent, String label, String value) {
+        if (value == null || value.isEmpty()) return;
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        TextView l = Ui.text(this, dp(Ui.T_BODY), Ui.TEXT2, Ui.regular());
+        l.setText(label);
+        row.addView(l, new LinearLayout.LayoutParams(dp(150), ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView v = multiline(Ui.TEXT);
+        v.setMaxLines(6);
+        v.setText(value);
+        row.addView(v, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(14);
+        parent.addView(row, lp);
+    }
+
+    /** The poster (tap = fit / fill the width) or the source message, loaded on demand. */
+    private void showKajianSource(final Kajian.Near n) {
+        final Kajian.Item k = n.item;
+        final boolean poster = !k.image.isEmpty();
+        final FrameLayout frame = new FrameLayout(this);
+        final TextView msg = Ui.text(this, dp(Ui.T_BODY), Ui.TEXT2, Ui.regular());
+        msg.setGravity(Gravity.CENTER);
+        msg.setText(poster ? "Loading the poster\u2026" : "Loading the message\u2026");
+        frame.addView(msg, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.addView(sheetButton("Details", false, () -> showKajianDetail(n)));
+        buttons.addView(sheetButton("Navigate", true, () -> {
+            dismissDialog();
+            navigateTo(k);
+        }));
+        final Dialog d = Sheet.create(this, null, poster ? "Poster" : "Source message",
+                poster ? "Tap it to zoom" : k.title(), buttons, frame, sheetBodyMax());
+        showDialog(d, dp(1200));
+        int width = Math.min(dp(1200), home != null && home.getWidth() > 0 ? home.getWidth() - dp(32) : dp(1200)) - dp(24);
+        if (poster) {
+            Kajian.get(this).image(k.image, width, b -> {
+                if (dialog != d) return; // closed or replaced meanwhile
+                if (b == null) {
+                    msg.setText("Can't load the poster (no internet?)");
+                    return;
+                }
+                showPoster(frame, b);
+            });
+        } else {
+            Kajian.get(this).text(k.text, text -> {
+                if (dialog != d) return;
+                if (text == null || text.isEmpty()) {
+                    msg.setText("Can't load the message (no internet?)");
+                    return;
+                }
+                TextView t = multiline(Ui.TEXT);
+                t.setText(text);
+                t.setPadding(dp(16), 0, dp(16), dp(16));
+                ScrollView sv = scroller();
+                sv.addView(t);
+                frame.removeAllViews();
+                frame.addView(sv, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            });
+        }
+    }
+
+    private void showPoster(FrameLayout frame, Bitmap b) {
+        final ImageView fit = new ImageView(this);
+        fit.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        fit.setImageBitmap(b);
+        final ScrollView wide = scroller();
+        ImageView full = new ImageView(this);
+        full.setAdjustViewBounds(true);
+        full.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        full.setImageBitmap(b);
+        wide.addView(full, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        wide.setVisibility(View.GONE);
+        fit.setOnClickListener(v -> {
+            fit.setVisibility(View.GONE);
+            wide.setVisibility(View.VISIBLE);
+            wide.scrollTo(0, 0);
+        });
+        full.setOnClickListener(v -> {
+            wide.setVisibility(View.GONE);
+            fit.setVisibility(View.VISIBLE);
+        });
+        frame.removeAllViews();
+        FrameLayout.LayoutParams all = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        frame.addView(fit, all);
+        frame.addView(wide, new FrameLayout.LayoutParams(all));
+    }
+
+    /** Turn-by-turn in Google Maps; any maps app as a fallback. */
+    private void navigateTo(Kajian.Item k) {
+        String ll = String.format(Locale.US, "%.6f,%.6f", k.lat, k.lng);
+        Intent nav = new Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=" + ll))
+                .setPackage("com.google.android.apps.maps")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (tryStart(nav)) return;
+        String label = k.place.isEmpty() ? k.title() : k.place;
+        Intent geo = new Intent(Intent.ACTION_VIEW, Uri.parse("geo:" + ll + "?q=" + ll + "(" + Uri.encode(label) + ")"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (!tryStart(geo)) toast("No maps app to navigate with");
+    }
+
+    private TextView multiline(int color) {
+        TextView t = Ui.text(this, dp(Ui.T_BODY), color, Ui.regular());
+        t.setSingleLine(false);
+        t.setLineSpacing(dp(4), 1f);
+        return t;
+    }
+
+    private ScrollView scroller() {
+        ScrollView sv = new ScrollView(this);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        sv.setVerticalFadingEdgeEnabled(false);
+        sv.setScrollbarFadingEnabled(false);
+        sv.setFillViewport(true);
+        return sv;
+    }
+
+    /** A pill button for sheet headers; primary = accent. */
+    private TextView sheetButton(String label, boolean primary, final Runnable action) {
+        TextView b = Ui.text(this, dp(Ui.T_BODY), primary ? Ui.WHITE : Ui.TEXT, Ui.medium());
+        b.setText(label);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(26), 0, dp(26), 0);
+        float r = dp(Ui.TOUCH / 2f);
+        b.setBackground(primary ? Ui.pressable(Ui.ACCENT, Ui.ACCENT_PRESSED, r) : Ui.pressable(Ui.BUTTON, Ui.BUTTON_PRESSED, r));
+        b.setOnClickListener(v -> action.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(Ui.TOUCH));
+        lp.setMarginStart(dp(8));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    /** One choice of a pair (Today / Tomorrow): the current one in accent on a raised plate, not tappable. */
+    private TextView segment(String label, boolean on, Runnable action) {
+        TextView b = sheetButton(label, false, action);
+        if (on) {
+            b.setTextColor(Ui.ACCENT);
+            b.setBackground(Ui.rounded(Ui.BUTTON_HI, dp(Ui.TOUCH / 2f)));
+            b.setOnClickListener(null);
+            b.setClickable(false);
+        }
+        return b;
+    }
+
     // ------------------------------------------------------------------------------------------ GPS speed
 
     private boolean hasFineLocation() {
@@ -704,6 +1184,7 @@ public class HomeActivity extends Activity
 
     private void onLocation(Location l) {
         if (l == null) return;
+        lastFix = l;
         setSpeed(l.hasSpeed() ? Math.max(0, Math.round(l.getSpeed() * 3.6f)) : SpeedGauge.UNKNOWN);
         handler.removeCallbacks(speedStale);
         handler.postDelayed(speedStale, SPEED_STALE_MS); // fix lost -> "--"
@@ -1072,6 +1553,13 @@ public class HomeActivity extends Activity
         });
         prayerRow.note = prayersHidden ? null : "and their alerts";
         rows.add(prayerRow);
+        final boolean kajianOff = kajianHidden();
+        Sheet.Row kajianRow = new Sheet.Row(kajianOff ? "Show kajian nearby" : "Hide kajian nearby", () -> {
+            prefs.edit().putBoolean(KEY_KAJIAN_HIDDEN, !kajianOff).apply();
+            syncKajian();
+        });
+        kajianRow.note = kajianOff ? "instead of music" : "music card back";
+        rows.add(kajianRow);
         showMenu(null, "DriveHome", null, rows);
     }
 
@@ -1091,15 +1579,22 @@ public class HomeActivity extends Activity
      * number of rows plus half a row (the cut-off row shows that the list scrolls).
      */
     private int listHeight(int count, int columns, int extra) {
-        int rowH = dp(RowView.HEIGHT);
+        return listHeight(count, columns, extra, dp(RowView.HEIGHT));
+    }
+
+    private int listHeight(int count, int columns, int extra, int rowH) {
         int lines = (count + columns - 1) / columns;
-        int screen = home != null && home.getHeight() > 0 ? home.getHeight()
-                : getResources().getDisplayMetrics().heightPixels - dp(116);
-        // Screen minus a margin, the sheet header (close button + padding) and the body's bottom margin.
-        int avail = screen - dp(24) - dp(Ui.TOUCH + 24) - dp(12) - extra;
+        int avail = sheetBodyMax() - extra;
         if (lines * rowH <= avail) return lines * rowH;
         int whole = Math.max(1, (avail - rowH / 2) / rowH);
         return whole * rowH + rowH / 2;
+    }
+
+    /** The tallest sheet body: screen minus a margin, the header (close button + padding), the bottom margin. */
+    private int sheetBodyMax() {
+        int screen = home != null && home.getHeight() > 0 ? home.getHeight()
+                : getResources().getDisplayMetrics().heightPixels - dp(116);
+        return screen - dp(24) - dp(Ui.TOUCH + 24) - dp(12);
     }
 
     private void openOriginalLauncher() {

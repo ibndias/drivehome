@@ -7,7 +7,7 @@ no animations, no live widgets — built to stay smooth on a weak chip.
 The home screen is a "cockpit": what the driver glances at is the hero, apps are one tap away.
 
 - Speed gauge (GPS): large numeral inside a 0–160 km/h arc, redrawn only when the value changes.
-- Clock + date, and a now-playing card with large prev / play-pause / next (tap the card = open the player).
+- Clock + date.
 - Prayer times under the clock, computed **offline** from the GPS position (no internet, no data
   files; the last position is saved, so they work at once after a restart and without signal).
   The next prayer is highlighted with the time left; tap for the whole day (Imsak and sunrise
@@ -20,13 +20,23 @@ The home screen is a "cockpit": what the driver glances at is the hero, apps are
   resumes after. Tap the alert, its Stop button or the prayer strip to silence it. A parked
   (sleeping) unit is never woken, and an alert that would come late is dropped.
   Prayer sheet → **Alert**: chime / audio file / notification only / off, and **Test sound**.
+- **Kajian near you** (the big card under the prayer times): the next two kajian within 15 km,
+  soonest first, from the [KajianNow API](https://github.com/jadwal-kajian/kajiannow-ui/blob/master/docs/API.md),
+  with their straight-line distance; "Ba'da Maghrib" shows that masjid's computed adhan time.
+  **All kajian near you** → today's or tomorrow's list, nearest or soonest first; tap one for
+  speaker, book, address, contact, the poster (tap to zoom) and **Navigate** (Google Maps).
+  Internet only when there is something new: the day's list (~230 KB) once, then a 37-byte
+  "changed?" check at most every 30 min while the home screen is in front. Today's and tomorrow's
+  lists are kept, so they still show offline. Copies of one kajian sent in by several groups are
+  merged.
 - Dock of 8 pinned apps + **All apps** drawer.
   - Long-press an app in the drawer → **Pin to home screen** (pick the slot to replace) / App info.
   - Long-press a dock app → choose another app for the slot (an app already on home swaps places),
     or **Remove from home** (the slot goes back to its default).
 - Long-press the gauge or the clock → original launcher / choose home app / Android settings /
   check for updates / move the gauge to the other side (left- or right-hand drive) / hide prayer
-  times (and their alerts).
+  times (and their alerts) / hide kajian (the card then shows now playing with prev / play-pause /
+  next again).
 
 ## Work anywhere, go to the car only to deploy
 

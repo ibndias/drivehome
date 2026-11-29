@@ -14,7 +14,7 @@ import android.view.ViewGroup;
  *   +-----------+  time / date                    [update chip]
  *   |   speed   |  Subuh   Dzuhur  [Ashar 1h 5m]  Maghrib  Isya
  *   |   gauge   |  +------------------------------------------+
- *   |           |  | now playing + transport                  |
+ *   |           |  | kajian near you (or now playing)         |
  *   +-----------+  +------------------------------------------+
  *   [ dock: pinned apps ...................... ]   [ All apps ]
  * </pre>
