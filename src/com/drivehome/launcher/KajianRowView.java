@@ -23,7 +23,7 @@ final class KajianRowView extends View {
     private final TextPaint notePaint = paint(Ui.regular(), Ui.TEXT2);
     private final TextPaint titlePaint = paint(Ui.medium(), Ui.TEXT);
     private final TextPaint whoPaint = paint(Ui.regular(), Ui.TEXT2);
-    private final TextPaint kmPaint = paint(Ui.medium(), Ui.ACCENT);
+    private final TextPaint kmPaint = paint(Ui.medium(), Ui.TEXT);
     private final TextPaint statusPaint = paint(Ui.regular(), Ui.TEXT2);
     private final int pad;
     private final int gap;

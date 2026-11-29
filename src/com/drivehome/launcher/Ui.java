@@ -1,7 +1,15 @@
 package com.drivehome.launcher;
 
 import android.content.Context;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -14,35 +22,45 @@ import android.widget.TextView;
 
 /**
  * Design tokens (palette, type scale, radii) and small view/drawable helpers for the "Cockpit" UI.
- * Everything is built in code (no R class).
+ * Everything is built in code.
  *
- * Language: information (speed, time, date) sits bare on the window background; anything touchable
- * is one colour step up (CARD) and its controls one more (BUTTON). Depth comes from these steps and
- * 1px strokes only - no shadows, gradients, alpha or animation. One accent colour.
+ * Language ("Precision"): an instrument, not a screen of widgets. Information (speed, time, date)
+ * sits bare on a near-black background; anything touchable is a panel one step up (CARD), lit
+ * from above: a faint top-to-bottom fall-off and a hairline highlight on its upper edge, like
+ * glass catching light. Warm neutral greys, one warm accent (signal orange) used sparingly: the
+ * speed, the next prayer, what is live now, the primary action. Typeface: Barlow (SIL OFL), from
+ * California highway signs. No glow, no animation: every effect is static, drawn once.
  */
 final class Ui {
-    static final int BG = 0xFF0B0E13;
-    static final int CARD = 0xFF151A21;
-    static final int CARD_STROKE = 0xFF212833;
-    static final int CARD_PRESSED = 0xFF232B36;
-    static final int CARD_HALF_PRESSED = 0xFF181E26;
-    static final int BUTTON = 0xFF1E252F;
-    static final int BUTTON_PRESSED = 0xFF2E3846;
+    static final int BG = 0xFF08090A;
+    static final int CARD = 0xFF141518;
+    /** Panel fall-off: top and bottom of the CARD gradient. */
+    static final int CARD_TOP = 0xFF18191C;
+    static final int CARD_BOTTOM = 0xFF111214;
+    /** The lit upper edge of panels (fades out by mid-height). */
+    static final int EDGE = 0x24FFFFFF;
+    static final int CARD_STROKE = 0xFF222326;
+    static final int CARD_PRESSED = 0xFF24262A;
+    static final int CARD_HALF_PRESSED = 0xFF1B1C20;
+    static final int BUTTON = 0xFF1F2024;
+    static final int BUTTON_PRESSED = 0xFF303236;
     /** The primary control of a group (play/pause): one more step up, still neutral. */
-    static final int BUTTON_HI = 0xFF2B3441;
-    static final int BUTTON_HI_PRESSED = 0xFF3D495A;
-    static final int TEXT = 0xFFF2F5F8;
-    /** Secondary text: 6.5:1 on BG, 5.9:1 on CARD. */
-    static final int TEXT2 = 0xFF939DAB;
+    static final int BUTTON_HI = 0xFF2A2C30;
+    static final int BUTTON_HI_PRESSED = 0xFF3B3E43;
+    static final int TEXT = 0xFFF3F2EF;
+    /** Secondary text: 6.6:1 on BG, 5.9:1 on CARD. */
+    static final int TEXT2 = 0xFF95938D;
     /** Placeholders / inactive marks only (never for text that must be read while driving). */
-    static final int TEXT3 = 0xFF566170;
-    static final int ACCENT = 0xFF3D8BFD;
-    static final int ACCENT_PRESSED = 0xFF2F6FD8;
-    /** Gauge: unlit arc and tick marks. */
-    static final int TRACK = 0xFF1F2731;
-    static final int TICK = 0xFF465264;
-    static final int DIALOG = 0xFF1A2029;
-    static final int DIALOG_STROKE = 0xFF364152;
+    static final int TEXT3 = 0xFF5A5853;
+    static final int ACCENT = 0xFFFF7433;
+    static final int ACCENT_PRESSED = 0xFFE05E20;
+    /** Text and glyphs on an ACCENT surface. */
+    static final int ON_ACCENT = 0xFF160800;
+    /** Gauge: track hairline and tick marks. */
+    static final int TRACK = 0xFF2A2B2E;
+    static final int TICK = 0xFF4C4B48;
+    static final int DIALOG = 0xFF141518;
+    static final int DIALOG_STROKE = 0xFF2C2D31;
     static final int WHITE = 0xFFFFFFFF;
 
     // Type scale in dp (1dp = 1px on the head unit). Primary text 32 / secondary 24 follow the
@@ -66,6 +84,18 @@ final class Ui {
     private static Typeface sRegular;
 
     private Ui() {}
+
+    /** Loads the bundled typeface (Barlow); call before building any view. Falls back to the system's. */
+    static void init(Context c) {
+        if (sRegular != null) return;
+        try {
+            sLight = c.getResources().getFont(R.font.barlow_light);
+            sRegular = c.getResources().getFont(R.font.barlow_regular);
+            sMedium = c.getResources().getFont(R.font.barlow_medium);
+        } catch (RuntimeException e) {
+            sLight = sRegular = sMedium = null;
+        }
+    }
 
     static Typeface light() {
         if (sLight == null) sLight = Typeface.create("sans-serif-light", Typeface.NORMAL);
@@ -100,9 +130,67 @@ final class Ui {
         return d;
     }
 
-    /** Standard touchable surface: CARD with a 1px stroke. */
-    static GradientDrawable card(Context c) {
-        return rounded(CARD, dp(c, RADIUS), CARD_STROKE, Math.max(1, dp(c, 1)));
+    /** Standard touchable surface: a lit panel. */
+    static Drawable card(Context c) {
+        return new Lit(CARD_TOP, CARD_BOTTOM, dp(c, RADIUS), Math.max(1, dp(c, 1)));
+    }
+
+    /** Sheet window background: the same lit panel. */
+    static Drawable sheet(Context c) {
+        return new Lit(CARD_TOP, CARD_BOTTOM, dp(c, RADIUS), Math.max(1, dp(c, 1)));
+    }
+
+    /**
+     * A panel lit from above: a top-to-bottom fall-off and a 1px highlight on the upper edge that
+     * fades out by mid-height. Shaders are built on a size change only.
+     */
+    static final class Lit extends Drawable {
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF box = new RectF();
+        private final int top;
+        private final int bottom;
+        private final float radius;
+
+        Lit(int top, int bottom, float radius, float edgeWidth) {
+            this.top = top;
+            this.bottom = bottom;
+            this.radius = radius;
+            edge.setStyle(Paint.Style.STROKE);
+            edge.setStrokeWidth(edgeWidth);
+        }
+
+        @Override
+        protected void onBoundsChange(Rect b) {
+            super.onBoundsChange(b);
+            float half = edge.getStrokeWidth() / 2f;
+            box.set(b.left + half, b.top + half, b.right - half, b.bottom - half);
+            fill.setShader(new LinearGradient(0, b.top, 0, b.bottom, top, bottom, Shader.TileMode.CLAMP));
+            edge.setShader(new LinearGradient(0, b.top, 0, b.top + Math.max(1, b.height() / 2), EDGE,
+                    EDGE & 0x00FFFFFF, Shader.TileMode.CLAMP));
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            canvas.drawRoundRect(box, radius, radius, fill);
+            canvas.drawRoundRect(box, radius, radius, edge);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            fill.setAlpha(alpha);
+            edge.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter cf) {
+            fill.setColorFilter(cf);
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
     }
 
     /**
@@ -116,9 +204,7 @@ final class Ui {
 
     /** Touchable card: stroked CARD that steps to CARD_PRESSED while pressed. */
     static StateListDrawable pressableCard(Context c) {
-        float r = dp(c, RADIUS);
-        int sw = Math.max(1, dp(c, 1));
-        return states(rounded(CARD_PRESSED, r, CARD_STROKE, sw), rounded(CARD, r, CARD_STROKE, sw));
+        return states(rounded(CARD_PRESSED, dp(c, RADIUS)), card(c));
     }
 
     /**
@@ -127,8 +213,7 @@ final class Ui {
      */
     static StateListDrawable pressableCardWithControls(Context c) {
         float r = dp(c, RADIUS);
-        return states(rounded(CARD_HALF_PRESSED, r, TICK, Math.max(2, dp(c, 2))),
-                rounded(CARD, r, CARD_STROKE, Math.max(1, dp(c, 1))));
+        return states(rounded(CARD_HALF_PRESSED, r, TICK, Math.max(2, dp(c, 2))), card(c));
     }
 
     /** Nothing when idle; a pressed plate inset from the view bounds (cells inside a shared card). */

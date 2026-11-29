@@ -5,8 +5,12 @@ A fast, minimal home screen (launcher) for a **TS18 Android car head unit**
 no animations, no live widgets — built to stay smooth on a weak chip.
 
 The home screen is a "cockpit": what the driver glances at is the hero, apps are one tap away.
+Look ("Precision"): near-black warm greys, panels faintly lit from above, one signal-orange
+accent kept for the speed, the next prayer, what is on now and the main action; the
+[Barlow](https://github.com/jpt/barlow) typeface (SIL Open Font License, `docs/fonts/Barlow-OFL.txt`).
 
-- Speed gauge (GPS): large numeral inside a 0–160 km/h arc, redrawn only when the value changes.
+- Speed gauge (GPS): large numeral inside a 0–160 km/h dial (ticks every 5 km/h, a marker at the
+  exact value), redrawn only when the value changes.
 - Clock + date.
 - Prayer times under the clock, computed **offline** from the GPS position (no internet, no data
   files; the last position is saved, so they work at once after a restart and without signal).
@@ -69,7 +73,7 @@ Back them up; if they're lost, the next install needs `adb uninstall com.driveho
 ## Layout
 ```
 AndroidManifest.xml        app manifest (min/target SDK 29 are passed by build.ps1)
-res/                       theme + icon (UI itself is built in code, no layouts)
+res/                       theme, icon, Barlow font (UI itself is built in code, no layouts)
 src/com/drivehome/launcher Java sources
 build.ps1                  Gradle-free build: aapt2 → javac → d8 → zipalign → apksigner
 deploy.ps1                 connect, install, grant permissions, set as home

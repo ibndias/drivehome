@@ -169,6 +169,7 @@ public class HomeActivity extends Activity
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Ui.init(this);
         prefs = prefs(this);
         prayers = new Prayers(prefs);
         migrateOldTiles();
@@ -310,7 +311,7 @@ public class HomeActivity extends Activity
         prayerStrip.setVisibility(prayers.hidden() ? View.GONE : View.VISIBLE);
 
         // Shown only when Updater has a newer, verified APK downloaded. Tap -> Android's install prompt.
-        updateChip = Ui.text(this, dp(Ui.T_BODY), Ui.WHITE, Ui.medium());
+        updateChip = Ui.text(this, dp(Ui.T_BODY), Ui.ON_ACCENT, Ui.medium());
         updateChip.setGravity(Gravity.CENTER);
         updateChip.setBackground(Ui.pressable(Ui.ACCENT, Ui.ACCENT_PRESSED, dp(Ui.TOUCH / 2f)));
         updateChip.setPadding(dp(28), 0, dp(28), 0);
@@ -1113,7 +1114,7 @@ public class HomeActivity extends Activity
 
     /** A pill button for sheet headers; primary = accent. */
     private TextView sheetButton(String label, boolean primary, final Runnable action) {
-        TextView b = Ui.text(this, dp(Ui.T_BODY), primary ? Ui.WHITE : Ui.TEXT, Ui.medium());
+        TextView b = Ui.text(this, dp(Ui.T_BODY), primary ? Ui.ON_ACCENT : Ui.TEXT, Ui.medium());
         b.setText(label);
         b.setGravity(Gravity.CENTER);
         b.setPadding(dp(26), 0, dp(26), 0);
@@ -1636,7 +1637,7 @@ public class HomeActivity extends Activity
                 w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
                 w.setDimAmount(0f);
                 w.setElevation(0f);
-                w.setBackgroundDrawable(Ui.rounded(Ui.DIALOG, dp(Ui.RADIUS), Ui.DIALOG_STROKE, Math.max(1, dp(1))));
+                w.setBackgroundDrawable(Ui.sheet(this));
                 int max = home != null && home.getWidth() > 0 ? home.getWidth() - dp(32) : width;
                 w.setLayout(Math.max(dp(240), Math.min(width, max)), ViewGroup.LayoutParams.WRAP_CONTENT);
             }

@@ -118,7 +118,7 @@ final class AppCellView extends View {
         int top = Math.round((h - (iconSize + gap + textH)) / 2f);
         int left = (w - iconSize) / 2;
         if (allApps) {
-            markPaint.setColor(Ui.ACCENT);
+            markPaint.setColor(Ui.TEXT);
             float box = iconSize * 0.75f;
             float x0 = left + (iconSize - box) / 2f;
             float y0 = top + (iconSize - box) / 2f;

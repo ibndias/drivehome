@@ -36,7 +36,7 @@ final class ClockView extends View {
         timePaint.setTypeface(Ui.light());
         timePaint.setTextSize(Ui.dp(c, Ui.T_TIME));
         timePaint.setColor(Ui.TEXT);
-        timePaint.setLetterSpacing(-0.02f);
+        timePaint.setLetterSpacing(-0.01f);
         dayPaint.setTypeface(Ui.regular());
         dayPaint.setTextSize(Ui.dp(c, Ui.T_TITLE));
         dayPaint.setColor(Ui.TEXT);
@@ -73,7 +73,8 @@ final class ClockView extends View {
         // Start the ink of the first digit on the left edge (plus a small optical inset).
         timePaint.getTextBounds(time, 0, time.length(), bounds);
         timeLeft = inset - bounds.left;
-        dateLeft = timeLeft + timePaint.measureText(time) + gap;
+        // Spaced for the widest digits, so the date does not shift when the minutes change.
+        dateLeft = timeLeft + timePaint.measureText(time.replaceAll("[0-9]", "0")) + gap;
         float avail = getWidth() - dateLeft;
         if (avail <= 0f) {
             shownDay = day;
